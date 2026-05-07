@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SplitSpend</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
+        .tab-active { border-bottom: 3px solid #3b82f6; font-weight: 600; }
+    </style>
+</head>
+<body class="bg-zinc-950 text-white min-h-screen">
+    <div class="max-w-md mx-auto">
+        <!-- Header -->
+        <div class="bg-zinc-900 p-4 flex justify-between items-center border-b border-zinc-800">
+            <h1 class="text-2xl font-bold text-blue-400">SplitSpend</h1>
+            <div class="flex gap-2">
+                <button onclick="exportCSV()" class="text-xs bg-zinc-800 px-3 py-1 rounded-full">Export</button>
+                <button onclick="clearData()" class="text-xs bg-red-500/20 text-red-400 px-3 py-1 rounded-full">Clear</button>
+            </div>
+        </div>
+
+        <!-- Tabs -->
+        <div class="flex border-b border-zinc-800 bg-zinc-900">
+            <button onclick="switchTab(0)" id="tab0" class="flex-1 py-4 tab-active">Dashboard</button>
+            <button onclick="switchTab(1)" id="tab1" class="flex-1 py-4">Log Expense</button>
+            <button onclick="switchTab(2)" id="tab2" class="flex-1 py-4">History</button>
+        </div>
+
+        <!-- Dashboard -->
+        <div id="screen0" class="p-4">
+            <div class="grid grid-cols-2 gap-4 mb-6">
+                <div class="bg-emerald-500/10 border border-emerald-500 rounded-3xl p-5">
+                    <div class="text-emerald-400 text-sm">HOME</div>
+                    <div id="homeTotal" class="text-4xl font-bold text-emerald-400 mt-2">₹0</div>
+                    <div class="text-xs text-zinc-400 mt-1">this month</div>
+                </div>
+                <div class="bg-orange-500/10 border border-orange-500 rounded-3xl p-5">
+                    <div class="text-orange-400 text-sm">PERSONAL</div>
+                    <div id="personalTotal" class="text-4xl font-bold text-orange-400 mt-2">₹0</div>
+                    <div class="text-xs text-zinc-400 mt-1">this month</div>
+                </div>
+            </div>
+            <canvas id="spendChart" class="mb-6"></canvas>
+            <h3 class="text-lg font-semibold mb-3">Recent</h3>
+            <div id="recentList" class="space-y-3"></div>
+        </div>
+
+        <!-- Log Expense -->
+        <div id="screen1" class="p-4 hidden">
+            <button onclick="parseFromClipboard()" 
+                    class="w-full bg-blue-600 hover:bg-blue-700 py-6 rounded-3xl text-lg font-semibold mb-8">
+                📧 Parse from Email (Copy first)
+            </button>
+
+            <div class="bg-zinc-900 rounded-3xl p-6">
+                <div class="text-center mb-6">
+                    <div class="text-5xl font-bold" id="parsedAmount">₹0.00</div>
+                    <div id="parsedMerchant" class="text-zinc-400 mt-1">—</div>
+                </div>
+
+                <div class="grid grid-cols-2 gap-4 mb-6">
+                    <button onclick="saveExpense('Home')" 
+                            class="bg-emerald-600 hover:bg-emerald-700 py-8 rounded-3xl text-xl font-bold">HOME</button>
+                    <button onclick="saveExpense('Personal')" 
+                            class="bg-orange-600 hover:bg-orange-700 py-8 rounded-3xl text-xl font-bold">PERSONAL</button>
+                </div>
+
+                <input id="noteInput" type="text" placeholder="Add note (optional)" 
+                       class="w-full bg-zinc-800 rounded-2xl px-4 py-4 text-center">
+            </div>
+        </div>
+
+        <!-- History -->
+        <div id="screen2" class="p-4 hidden">
+            <div class="flex gap-2 mb-4">
+                <button onclick="filterHistory('all')" id="filterAll" 
+                        class="flex-1 py-2 bg-zinc-800 rounded-2xl">All</button>
+                <button onclick="filterHistory('Home')" id="filterHome"
+                        class="flex-1 py-2 bg-emerald-600 rounded-2xl">Home</button>
+                <button onclick="filterHistory('Personal')" id="filterPersonal"
+                        class="flex-1 py-2 bg-orange-600 rounded-2xl">Personal</button>
+            </div>
+            <div id="historyList" class="space-y-3"></div>
+        </div>
+    </div>
+
+    <script>
+        let transactions = JSON.parse(localStorage.getItem('splitspend')) || [];
+        let currentFilter = 'all';
+        let chart;
+
+        function saveData() {
+            localStorage.setItem('splitspend', JSON.stringify(transactions));
+            renderAll();
+        }
+
+        function parseFromClipboard() {
+            navigator.clipboard.readText().then(text => {
+                const amountMatch = text.match(/INR\s*(\d+\.?\d*)/i);
+                const merchantMatch = text.match(/Transaction Info:.*?\/(.+?)(?:\s|$)/s);
+                const dateMatch = text.match(/(\d{2}-\d{2}-\d{4})/);
+
+                const amount = amountMatch ? parseFloat(amountMatch[1]) : 0;
+                const merchant = merchantMatch ? merchantMatch[1].trim() : "Unknown";
+
+                document.getElementById('parsedAmount').textContent = `₹${amount}`;
+                document.getElementById('noteInput').value = merchant;
+                window.currentParsedAmount = amount;
+                
+                switchTab(1);
+            }).catch(() => alert("Failed to read clipboard. Copy the email first."));
+        }
+
+        function saveExpense(type) {
+            const amount = window.currentParsedAmount || parseFloat(document.getElementById('parsedAmount').textContent.replace('₹','')) || 0;
+            const note = document.getElementById('noteInput').value.trim() || "Expense";
+
+            if (amount <= 0) {
+                alert("No amount detected");
+                return;
+            }
+
+            transactions.unshift({
+                date: new Date().toLocaleDateString('en-IN'),
+                time: new Date().toLocaleTimeString('en-IN', {hour:'2-digit', minute:'2-digit'}),
+                amount: amount,
+                type: type,
+                note: note
+            });
+
+            saveData();
+            alert(`₹${amount} saved as ${type}`);
+            
+            // Reset
+            window.currentParsedAmount = 0;
+            document.getElementById('parsedAmount').textContent = '₹0.00';
+            document.getElementById('noteInput').value = '';
+            switchTab(0);
+        }
+
+        function calculateTotals() {
+            const now = new Date();
+            const thisMonth = now.getMonth();
+            const thisYear = now.getFullYear();
+
+            let home = 0, personal = 0;
+
+            transactions.forEach(t => {
+                const d = new Date(t.date.split('/').reverse().join('-'));
+                if (d.getMonth() === thisMonth && d.getFullYear() === thisYear) {
+                    if (t.type === 'Home') home += t.amount;
+                    else personal += t.amount;
+                }
+            });
+
+            document.getElementById('homeTotal').textContent = `₹${home.toFixed(0)}`;
+            document.getElementById('personalTotal').textContent = `₹${personal.toFixed(0)}`;
+            return {home, personal};
+        }
+
+        function renderRecent() {
+            const container = document.getElementById('recentList');
+            container.innerHTML = '';
+            transactions.slice(0, 5).forEach((t, i) => {
+                const div = document.createElement('div');
+                div.className = `flex justify-between items-center bg-zinc-900 p-4 rounded-2xl ${t.type === 'Home' ? 'border-l-4 border-emerald-500' : 'border-l-4 border-orange-500'}`;
+                div.innerHTML = `
+                    <div>
+                        <div class="font-medium">${t.note}</div>
+                        <div class="text-xs text-zinc-500">${t.date} ${t.time}</div>
+                    </div>
+                    <div class="text-right">
+                        <div class="${t.type === 'Home' ? 'text-emerald-400' : 'text-orange-400'} font-bold">₹${t.amount}</div>
+                        <div class="text-xs ${t.type === 'Home' ? 'text-emerald-500' : 'text-orange-500'}">${t.type}</div>
+                    </div>
+                `;
+                container.appendChild(div);
+            });
+        }
+
+        function renderHistory() {
+            const container = document.getElementById('historyList');
+            container.innerHTML = '';
+            
+            const filtered = currentFilter === 'all' ? 
+                transactions : 
+                transactions.filter(t => t.type === currentFilter);
+
+            filtered.forEach((t, index) => {
+                const div = document.createElement('div');
+                div.className = `bg-zinc-900 p-4 rounded-2xl flex justify-between items-center`;
+                div.innerHTML = `
+                    <div>
+                        <div class="font-medium">${t.note}</div>
+                        <div class="text-xs text-zinc-500">${t.date} • ${t.time}</div>
+                    </div>
+                    <div class="flex items-center gap-4">
+                        <div class="text-right">
+                            <div class="font-bold ${t.type === 'Home' ? 'text-emerald-400' : 'text-orange-400'}">₹${t.amount}</div>
+                            <div class="text-xs ${t.type === 'Home' ? 'text-emerald-500' : 'text-orange-500'}">${t.type}</div>
+                        </div>
+                        <button onclick="deleteTransaction(${index})" class="text-red-400 text-xl">×</button>
+                    </div>
+                `;
+                container.appendChild(div);
+            });
+        }
+
+        function deleteTransaction(globalIndex) {
+            if (confirm("Delete this transaction?")) {
+                transactions.splice(globalIndex, 1);
+                saveData();
+            }
+        }
+
+        function filterHistory(filter) {
+            currentFilter = filter;
+            document.getElementById('filterAll').classList.toggle('bg-zinc-800', filter !== 'all');
+            document.getElementById('filterHome').classList.toggle('bg-emerald-600', filter !== 'Home');
+            document.getElementById('filterPersonal').classList.toggle('bg-orange-600', filter !== 'Personal');
+            renderHistory();
+        }
+
+        function renderAll() {
+            calculateTotals();
+            renderRecent();
+            renderHistory();
+            renderChart();
+        }
+
+        function renderChart() {
+            const ctx = document.getElementById('spendChart');
+            if (chart) chart.destroy();
+            
+            const {home, personal} = calculateTotals();
+            chart = new Chart(ctx, {
+                type: 'doughnut',
+                data: {
+                    labels: ['Home', 'Personal'],
+                    datasets: [{
+                        data: [home, personal],
+                        backgroundColor: ['#10b981', '#f59e0b'],
+                        borderColor: '#18181b',
+                        borderWidth: 4
+                    }]
+                },
+                options: { cutout: '75%', plugins: { legend: { display: true, position: 'bottom' } } }
+            });
+        }
+
+        function switchTab(n) {
+            for (let i = 0; i < 3; i++) {
+                document.getElementById(`screen${i}`).classList.add('hidden');
+                document.getElementById(`tab${i}`).classList.remove('tab-active');
+            }
+            document.getElementById(`screen${n}`).classList.remove('hidden');
+            document.getElementById(`tab${n}`).classList.add('tab-active');
+            if (n === 2) renderHistory();
+        }
+
+        function exportCSV() {
+            if (transactions.length === 0) return alert("No data");
+            let csv = "Date,Time,Amount,Type,Note\n";
+            transactions.forEach(t => {
+                csv += `"${t.date}","${t.time}",${t.amount},"${t.type}","${t.note}"\n`;
+            });
+            const blob = new Blob([csv], { type: 'text/csv' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'splitspend.csv';
+            a.click();
+        }
+
+        function clearData() {
+            if (confirm("Delete ALL data? This cannot be undone.")) {
+                transactions = [];
+                localStorage.removeItem('splitspend');
+                renderAll();
+            }
+        }
+
+        // Initialize
+        window.onload = () => {
+            switchTab(0);
+            renderAll();
+        };
+    </script>
+</body>
+</html>
